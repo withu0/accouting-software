@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\BankImportRowStatus;
 use App\Enums\ConsumptionTaxCategory;
 use App\Http\Controllers\Concerns\ResolvesCompany;
-use App\Enums\BankImportRowStatus;
 use App\Http\Requests\ConfirmBankImportRequest;
 use App\Http\Requests\StoreBankImportRequest;
 use App\Http\Requests\UpdateBankImportRowRequest;
@@ -111,20 +111,13 @@ class BankImportController extends Controller
                 ];
             });
 
-        $expenseAccounts = Account::expenseAccounts()->map(fn (Account $account) => [
-            'id' => $account->id,
-            'name' => $account->name,
-            'default_consumption_tax_category' => $account->default_consumption_tax_category?->value,
-        ]);
-
         return Inertia::render('bank-import/review', [
             'bankImport' => [
                 'id' => $bankImport->id,
                 'original_filename' => $bankImport->original_filename,
             ],
             'rows' => $pendingRows,
-            'expenseAccounts' => $expenseAccounts,
-            'accountGroups' => Account::groupedForSelect(),
+            'accountGroups' => Account::groupedForBankImport(),
             'salesTaxCategories' => ConsumptionTaxCategory::optionsForSales(),
             'purchaseTaxCategories' => ConsumptionTaxCategory::optionsForPurchases(),
             'hasActiveFiscalYear' => $company->activeFiscalYear() !== null,
@@ -180,6 +173,20 @@ class BankImportController extends Controller
             ->with('success', 'すべての取引の処理が完了しました。');
     }
 
+    public function unskipRow(Request $request, BankImportRow $row): RedirectResponse
+    {
+        $company = $this->resolveCompany($request);
+        $this->authorizeImport($company, $row->bankImport);
+
+        try {
+            $this->bankImportService->unskipRow($company, $row);
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors(['row' => $e->getMessage()]);
+        }
+
+        return back()->with('success', '取引を未記帳に戻しました。');
+    }
+
     public function history(Request $request): Response
     {
         $company = $this->resolveCompany($request);
@@ -221,7 +228,7 @@ class BankImportController extends Controller
             ->orderBy('transaction_date')
             ->orderBy('id')
             ->get()
-            ->map(function (BankImportRow $row) use ($company) {
+            ->map(function (BankImportRow $row) {
                 $isDeposit = $row->deposit_amount > 0;
                 $amount = $isDeposit ? $row->deposit_amount : $row->withdrawal_amount;
                 $accountId = null;
@@ -256,7 +263,7 @@ class BankImportController extends Controller
                 'imported_at' => $bankImport->imported_at->format('Y-m-d H:i'),
             ],
             'rows' => $rows,
-            'accountGroups' => Account::groupedForSelect(),
+            'accountGroups' => Account::groupedForBankImport(),
             'salesTaxCategories' => ConsumptionTaxCategory::optionsForSales(),
             'purchaseTaxCategories' => ConsumptionTaxCategory::optionsForPurchases(),
             'hasActiveFiscalYear' => $company->activeFiscalYear() !== null,

@@ -279,6 +279,20 @@ class BankImportService
         $this->updateImportStatus($row->bankImport);
     }
 
+    public function unskipRow(Company $company, BankImportRow $row): void
+    {
+        if ($row->company_id !== $company->id) {
+            throw new InvalidArgumentException('Row does not belong to this company.');
+        }
+
+        if ($row->status !== BankImportRowStatus::Skipped) {
+            throw new InvalidArgumentException('Only skipped rows can be restored.');
+        }
+
+        $row->update(['status' => BankImportRowStatus::Pending]);
+        $this->updateImportStatus($row->bankImport);
+    }
+
     /**
      * @param  array{transaction_date: string, description: string, amount: int, account_id: int, consumption_tax_category?: string, has_qualified_invoice?: bool}  $data
      */
@@ -310,10 +324,7 @@ class BankImportService
         }
 
         $accountId = (int) $data['account_id'];
-
-        if (Account::where('id', $accountId)->doesntExist()) {
-            throw new InvalidArgumentException('Invalid account selected.');
-        }
+        $this->assertSelectableCounterAccount($accountId);
 
         $rowUpdates = [
             'transaction_date' => $entryDate,
@@ -338,9 +349,7 @@ class BankImportService
 
         $previousAccountId = $this->resolveCounterAccountId($entry, $row);
 
-        $lines = $isDeposit
-            ? $this->buildRevenueJournalLines($company, $entryDate, $amount, $accountId, $data)
-            : $this->buildExpenseJournalLines($company, $entryDate, $amount, $accountId, $data);
+        $lines = $this->buildBankJournalLines($company, $entryDate, $amount, $accountId, $isDeposit, $data);
 
         DB::transaction(function () use ($company, $row, $rowUpdates, $entry, $entryDate, $data, $lines, $accountId, $previousAccountId, $isDeposit) {
             $row->update($rowUpdates);
@@ -390,7 +399,7 @@ class BankImportService
     /**
      * @param  array{consumption_tax_category?: string, has_qualified_invoice?: bool}  $options
      */
-    private function postRow(Company $company, BankImportRow $row, ?int $expenseAccountId, array $options = []): JournalEntry
+    private function postRow(Company $company, BankImportRow $row, ?int $accountId, array $options = []): JournalEntry
     {
         $idempotencyKey = "bank_csv:{$row->row_hash}";
 
@@ -402,60 +411,24 @@ class BankImportService
             return $existingEntry;
         }
 
-        $depositAccount = Account::findByName('普通預金');
+        $isDeposit = $row->deposit_amount > 0;
+        $counterAccountId = $accountId;
+
+        if ($isDeposit && $counterAccountId === null) {
+            $counterAccountId = Account::findByName('売上高')->id;
+        }
+
+        if ($counterAccountId === null) {
+            throw new InvalidArgumentException('出金の場合は勘定科目を選択してください。');
+        }
+
         $entryDate = Carbon::parse($row->transaction_date);
-
-        if ($row->deposit_amount > 0) {
-            $revenueAccount = Account::findByName('売上高');
-            $baseCategory = $this->resolveBaseCategory($options, $company);
-            $effectiveCategory = $this->consumptionTaxService->resolveEffectiveCategory($baseCategory, null, $entryDate);
-            $lines = $this->consumptionTaxService->buildJournalLines(
-                $effectiveCategory,
-                $row->deposit_amount,
-                $revenueAccount->id,
-                $depositAccount->id,
-                true,
-                $company->isTaxExempt(),
-            );
-
-            return $this->journalService->createBalancedEntry(
-                $company,
-                $entryDate,
-                $row->description,
-                JournalSource::BankCsv,
-                $lines,
-                $idempotencyKey,
-                $company->isTaxExempt() ? ConsumptionTaxCategory::OutOfScope : $baseCategory,
-                null,
-            );
-        }
-
-        if ($expenseAccountId === null) {
-            throw new InvalidArgumentException('Expense account is required for withdrawal rows.');
-        }
-
-        $expenseAccountIds = Account::expenseAccounts()->pluck('id')->all();
-        if (! in_array($expenseAccountId, $expenseAccountIds, true)) {
-            throw new InvalidArgumentException('Invalid expense account selected.');
-        }
-
+        $amount = $isDeposit ? $row->deposit_amount : $row->withdrawal_amount;
+        $lines = $this->buildBankJournalLines($company, $entryDate, $amount, $counterAccountId, $isDeposit, $options);
         $baseCategory = $this->resolveBaseCategory($options, $company);
         $hasQualifiedInvoice = $company->isTaxExempt()
             ? null
             : $this->resolveHasQualifiedInvoice($baseCategory, $options);
-        $effectiveCategory = $this->consumptionTaxService->resolveEffectiveCategory(
-            $baseCategory,
-            $hasQualifiedInvoice,
-            $entryDate,
-        );
-        $lines = $this->consumptionTaxService->buildJournalLines(
-            $effectiveCategory,
-            $row->withdrawal_amount,
-            $expenseAccountId,
-            $depositAccount->id,
-            false,
-            $company->isTaxExempt(),
-        );
 
         return $this->journalService->createBalancedEntry(
             $company,
@@ -473,47 +446,54 @@ class BankImportService
      * @param  array{consumption_tax_category?: string, has_qualified_invoice?: bool}  $options
      * @return array<int, array{account_id: int, debit: int, credit: int}>
      */
-    private function buildRevenueJournalLines(Company $company, Carbon $entryDate, int $amount, int $revenueAccountId, array $options): array
-    {
-        $depositAccount = Account::findByName('普通預金');
-        $baseCategory = $this->resolveBaseCategory($options, $company);
-        $effectiveCategory = $this->consumptionTaxService->resolveEffectiveCategory($baseCategory, null, $entryDate);
+    private function buildBankJournalLines(
+        Company $company,
+        Carbon $entryDate,
+        int $amount,
+        int $counterAccountId,
+        bool $isDeposit,
+        array $options,
+    ): array {
+        $this->assertSelectableCounterAccount($counterAccountId);
 
-        return $this->consumptionTaxService->buildJournalLines(
-            $effectiveCategory,
-            $amount,
-            $revenueAccountId,
-            $depositAccount->id,
-            true,
-            $company->isTaxExempt(),
-        );
-    }
-
-    /**
-     * @param  array{consumption_tax_category?: string, has_qualified_invoice?: bool}  $options
-     * @return array<int, array{account_id: int, debit: int, credit: int}>
-     */
-    private function buildExpenseJournalLines(Company $company, Carbon $entryDate, int $amount, int $expenseAccountId, array $options): array
-    {
         $depositAccount = Account::findByName('普通預金');
         $baseCategory = $this->resolveBaseCategory($options, $company);
         $hasQualifiedInvoice = $company->isTaxExempt()
             ? null
             : $this->resolveHasQualifiedInvoice($baseCategory, $options);
-        $effectiveCategory = $this->consumptionTaxService->resolveEffectiveCategory(
-            $baseCategory,
-            $hasQualifiedInvoice,
-            $entryDate,
-        );
 
-        return $this->consumptionTaxService->buildJournalLines(
-            $effectiveCategory,
-            $amount,
-            $expenseAccountId,
-            $depositAccount->id,
-            false,
-            $company->isTaxExempt(),
-        );
+        $expanded = $this->consumptionTaxService->expandTransferLines([
+            [
+                'account_id' => $counterAccountId,
+                'debit' => $isDeposit ? 0 : $amount,
+                'credit' => $isDeposit ? $amount : 0,
+                'consumption_tax_category' => $baseCategory,
+                'has_qualified_invoice' => $hasQualifiedInvoice,
+            ],
+        ], $entryDate, $company->isTaxExempt());
+
+        $lines = array_map(fn (array $line) => [
+            'account_id' => $line['account_id'],
+            'debit' => $line['debit'],
+            'credit' => $line['credit'],
+        ], $expanded);
+
+        $lines[] = [
+            'account_id' => $depositAccount->id,
+            'debit' => $isDeposit ? $amount : 0,
+            'credit' => $isDeposit ? 0 : $amount,
+        ];
+
+        return $lines;
+    }
+
+    private function assertSelectableCounterAccount(int $accountId): void
+    {
+        $account = Account::find($accountId);
+
+        if ($account === null || ! $account->isSelectableBankCounter()) {
+            throw new InvalidArgumentException('この勘定科目は選択できません。');
+        }
     }
 
     /**
@@ -548,10 +528,16 @@ class BankImportService
 
     private function updateImportStatus(BankImport $bankImport): void
     {
+        if ($bankImport->status === BankImportStatus::Failed) {
+            return;
+        }
+
         $pendingCount = $bankImport->rows()->where('status', BankImportRowStatus::Pending)->count();
 
-        if ($pendingCount === 0) {
-            $bankImport->update(['status' => BankImportStatus::Completed]);
-        }
+        $bankImport->update([
+            'status' => $pendingCount === 0
+                ? BankImportStatus::Completed
+                : BankImportStatus::Pending,
+        ]);
     }
 }

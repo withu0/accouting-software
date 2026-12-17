@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\Schema;
 
 class Account extends Model
 {
+    /** @var list<string> */
+    public const BANK_COUNTER_EXCLUDED_NAMES = ['普通預金', '仮払消費税', '仮受消費税'];
+
     protected $fillable = [
         'code',
         'name',
@@ -30,6 +33,11 @@ class Account extends Model
             'is_contra' => 'boolean',
             'default_consumption_tax_category' => ConsumptionTaxCategory::class,
         ];
+    }
+
+    public function isSelectableBankCounter(): bool
+    {
+        return ! in_array($this->name, self::BANK_COUNTER_EXCLUDED_NAMES, true);
     }
 
     public function normalBalanceIsDebit(): bool
@@ -116,7 +124,7 @@ class Account extends Model
     }
 
     /**
-     * @return array<string, list<array{id: int, name: string}>>
+     * @return array<string, list<array{id: int, name: string, type: string, default_consumption_tax_category: string|null}>>
      */
     public static function groupedForSelect(): array
     {
@@ -135,8 +143,33 @@ class Account extends Model
             $grouped[$label][] = [
                 'id' => $account->id,
                 'name' => $account->name,
+                'type' => $account->type->value,
                 'default_consumption_tax_category' => $account->default_consumption_tax_category?->value,
             ];
+        }
+
+        return $grouped;
+    }
+
+    /**
+     * Accounts that can be the counterparty of a bank CSV line.
+     * The deposit account and the tax accounts are posted automatically.
+     *
+     * @return array<string, list<array{id: int, name: string, type: string, default_consumption_tax_category: string|null}>>
+     */
+    public static function groupedForBankImport(): array
+    {
+        $grouped = [];
+
+        foreach (self::groupedForSelect() as $label => $accounts) {
+            $selectable = array_values(array_filter(
+                $accounts,
+                fn (array $account) => ! in_array($account['name'], self::BANK_COUNTER_EXCLUDED_NAMES, true),
+            ));
+
+            if ($selectable !== []) {
+                $grouped[$label] = $selectable;
+            }
         }
 
         return $grouped;

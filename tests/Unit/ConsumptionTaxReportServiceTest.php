@@ -232,4 +232,34 @@ class ConsumptionTaxReportServiceTest extends TestCase
         $this->assertSame(11000, $report['rows'][0]['gross_total']);
         $this->assertSame(0, $report['rows'][0]['tax_total']);
     }
+
+    public function test_sales_return_withdrawal_reduces_output_tax(): void
+    {
+        $deposit = Account::findByName('普通預金');
+        $revenue = Account::findByName('売上高');
+        $outputTax = Account::findByName('仮受消費税');
+
+        $this->journalService->createBalancedEntry(
+            $this->company,
+            Carbon::parse('2025-05-05'),
+            '売上返金',
+            JournalSource::BankCsv,
+            [
+                ['account_id' => $revenue->id, 'debit' => 10000, 'credit' => 0],
+                ['account_id' => $outputTax->id, 'debit' => 1000, 'credit' => 0],
+                ['account_id' => $deposit->id, 'debit' => 0, 'credit' => 11000],
+            ],
+            null,
+            ConsumptionTaxCategory::TaxableSales10,
+            null,
+        );
+
+        $report = $this->reportService->aggregate($this->company, $this->fiscalYear);
+        $salesRow = collect($report['rows'])->firstWhere('category', ConsumptionTaxCategory::TaxableSales10->value);
+
+        $this->assertNotNull($salesRow);
+        $this->assertSame(-11000, $salesRow['gross_total']);
+        $this->assertSame(-1000, $salesRow['tax_total']);
+        $this->assertSame(-1000, $report['summary']['output_tax_total']);
+    }
 }

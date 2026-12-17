@@ -32,6 +32,7 @@ Route::middleware(['auth'])->group(function () {
     Route::post('bank-import/{bankImport}/confirm', [BankImportController::class, 'confirm'])->name('bank-import.confirm');
     Route::patch('bank-import/rows/{row}', [BankImportController::class, 'updateRow'])->name('bank-import.rows.update');
     Route::post('bank-import/rows/{row}/skip', [BankImportController::class, 'skipRow'])->name('bank-import.rows.skip');
+    Route::post('bank-import/rows/{row}/unskip', [BankImportController::class, 'unskipRow'])->name('bank-import.rows.unskip');
 
     Route::get('credit-card-import', [CreditCardImportController::class, 'index'])->name('credit-card-import');
     Route::get('credit-card-import/history', [CreditCardImportController::class, 'history'])->name('credit-card-import.history');

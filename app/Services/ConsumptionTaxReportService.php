@@ -87,7 +87,7 @@ class ConsumptionTaxReportService
                 continue;
             }
 
-            $gross = $this->resolveGrossAmount($entry);
+            $gross = $this->signedGrossAmount($entry, $baseCategory);
             $this->aggregateAmount(
                 $aggregated,
                 $baseCategory,
@@ -259,5 +259,32 @@ class ConsumptionTaxReportService
         }
 
         return (int) ($entry->lines->max('debit') ?? 0);
+    }
+
+    /**
+     * Sales booked as a withdrawal and purchases booked as a deposit reduce the tax base.
+     */
+    private function signedGrossAmount(JournalEntry $entry, ConsumptionTaxCategory $category): int
+    {
+        $gross = $this->resolveGrossAmount($entry);
+        $bankLine = $entry->lines->first(
+            fn ($line) => in_array($line->account?->name, ['普通預金', '当座預金', '現金'], true),
+        );
+
+        if ($bankLine === null || $gross === 0) {
+            return $gross;
+        }
+
+        $bankIsDebit = $bankLine->debit > 0;
+
+        if ($category->isSales() && ! $bankIsDebit) {
+            return -$gross;
+        }
+
+        if ($category->isPurchase() && $bankIsDebit) {
+            return -$gross;
+        }
+
+        return $gross;
     }
 }

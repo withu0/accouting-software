@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\AccountType;
 use App\Enums\BankImportRowStatus;
+use App\Enums\BankImportStatus;
 use App\Enums\JournalSource;
 use App\Models\Account;
 use App\Models\BankImportRow;
@@ -158,6 +159,137 @@ class BankImportTest extends TestCase
             'debit' => 0,
             'credit' => 5000,
         ]);
+    }
+
+    public function test_confirm_withdrawal_with_revenue_account_reduces_sales(): void
+    {
+        $csv = <<<'CSV'
+日付,摘要,入金額,出金額,残高
+2025-04-10,売上返金,,11000,1000000
+CSV;
+
+        $file = UploadedFile::fake()->createWithContent('sales-return.csv', $csv);
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $row = BankImportRow::where('description', '売上返金')->firstOrFail();
+        $revenueAccount = Account::where('name', '売上高')->firstOrFail();
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.confirm', $row->bank_import_id), [
+                'rows' => [array_merge(['row_id' => $row->id, 'account_id' => $revenueAccount->id], $this->salesTaxPayload())],
+            ])
+            ->assertRedirect();
+
+        $depositAccount = Account::where('name', '普通預金')->firstOrFail();
+        $outputTaxAccount = Account::where('name', '仮受消費税')->firstOrFail();
+        $entry = $this->company->journalEntries()->where('description', '売上返金')->first();
+
+        $this->assertNotNull($entry);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $revenueAccount->id,
+            'debit' => 10000,
+            'credit' => 0,
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $outputTaxAccount->id,
+            'debit' => 1000,
+            'credit' => 0,
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $depositAccount->id,
+            'debit' => 0,
+            'credit' => 11000,
+        ]);
+    }
+
+    public function test_confirm_deposit_with_expense_account_reduces_expense(): void
+    {
+        $csv = <<<'CSV'
+日付,摘要,入金額,出金額,残高
+2025-04-11,経費返金,11000,,1000000
+CSV;
+
+        $file = UploadedFile::fake()->createWithContent('expense-refund.csv', $csv);
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $row = BankImportRow::where('description', '経費返金')->firstOrFail();
+        $expenseAccount = Account::where('name', '消耗品費')->firstOrFail();
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.confirm', $row->bank_import_id), [
+                'rows' => [array_merge(['row_id' => $row->id, 'account_id' => $expenseAccount->id], $this->purchaseTaxPayload())],
+            ])
+            ->assertRedirect();
+
+        $depositAccount = Account::where('name', '普通預金')->firstOrFail();
+        $inputTaxAccount = Account::where('name', '仮払消費税')->firstOrFail();
+        $entry = $this->company->journalEntries()->where('description', '経費返金')->first();
+
+        $this->assertNotNull($entry);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $depositAccount->id,
+            'debit' => 11000,
+            'credit' => 0,
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $expenseAccount->id,
+            'debit' => 0,
+            'credit' => 10000,
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $entry->id,
+            'account_id' => $inputTaxAccount->id,
+            'debit' => 0,
+            'credit' => 1000,
+        ]);
+    }
+
+    public function test_confirm_rejects_deposit_account_as_counter_account(): void
+    {
+        $file = $this->makeCsvFile();
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $row = BankImportRow::where('description', 'Amazon.co.jp')->firstOrFail();
+        $depositAccount = Account::where('name', '普通預金')->firstOrFail();
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.confirm', $row->bank_import_id), [
+                'rows' => [array_merge(['row_id' => $row->id, 'account_id' => $depositAccount->id], $this->purchaseTaxPayload())],
+            ])
+            ->assertSessionHasErrors('rows.0.account_id');
+
+        $this->assertDatabaseCount('journal_entries', 0);
+    }
+
+    public function test_unskip_restores_pending_row_and_reopens_import(): void
+    {
+        $file = $this->makeCsvFile();
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $import = $this->company->bankImports()->firstOrFail();
+        $rows = BankImportRow::where('bank_import_id', $import->id)->orderBy('id')->get();
+
+        foreach ($rows as $row) {
+            $this->actingAs($this->user)->post(route('bank-import.rows.skip', $row->id));
+        }
+
+        $import->refresh();
+        $this->assertSame(BankImportStatus::Completed, $import->status);
+
+        $skipped = $rows->first();
+        $this->actingAs($this->user)
+            ->post(route('bank-import.rows.unskip', $skipped->id))
+            ->assertRedirect();
+
+        $skipped->refresh();
+        $import->refresh();
+        $this->assertSame(BankImportRowStatus::Pending, $skipped->status);
+        $this->assertSame(BankImportStatus::Pending, $import->status);
     }
 
     public function test_reimport_skips_duplicate_rows(): void
@@ -611,7 +743,7 @@ CSV;
     public function test_update_posted_deposit_with_new_revenue_account(): void
     {
         $otherRevenue = Account::create([
-            'code' => '4102',
+            'code' => '4199',
             'name' => '雑収入',
             'type' => AccountType::Revenue,
             'display_order' => 22,

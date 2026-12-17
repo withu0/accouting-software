@@ -9,10 +9,9 @@ import { SummaryStrip } from '@/components/summary-strip';
 import { WorkflowSteps, bankImportSteps } from '@/components/workflow-steps';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import BankImportRowEditDialog from '@/components/bank-import-row-edit-dialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { TableBody, TableCell, TableHead, TableRow } from '@/components/ui/table';
 import AppLayout from '@/layouts/app-layout';
 import { useIsTaxExempt } from '@/hooks/use-is-tax-exempt';
@@ -22,11 +21,14 @@ import { Head, router } from '@inertiajs/react';
 import { Pencil } from 'lucide-react';
 import { FormEventHandler, useMemo, useState } from 'react';
 
-interface ExpenseAccount {
+interface AccountOption {
     id: number;
     name: string;
+    type?: string;
     default_consumption_tax_category?: string | null;
 }
+
+const PURCHASE_BASE_CATEGORIES = new Set(['taxable_purchase_10', 'taxable_purchase_8_reduced']);
 
 interface ImportRow {
     id: number;
@@ -56,8 +58,7 @@ interface Props {
         original_filename: string;
     };
     rows: ImportRow[];
-    expenseAccounts: ExpenseAccount[];
-    accountGroups: Record<string, { id: number; name: string; default_consumption_tax_category?: string | null }[]>;
+    accountGroups: Record<string, AccountOption[]>;
     salesTaxCategories: TaxCategoryOption[];
     purchaseTaxCategories: TaxCategoryOption[];
     hasActiveFiscalYear: boolean;
@@ -74,21 +75,67 @@ function formatAmount(amount: number): string {
     return new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' }).format(amount);
 }
 
+function findAccount(
+    accountGroups: Record<string, AccountOption[]>,
+    accountId: string | number | null | undefined,
+): AccountOption | undefined {
+    if (accountId === null || accountId === undefined || accountId === '') {
+        return undefined;
+    }
+
+    const id = Number(accountId);
+    for (const accounts of Object.values(accountGroups)) {
+        const account = accounts.find((item) => item.id === id);
+        if (account) {
+            return account;
+        }
+    }
+
+    return undefined;
+}
+
+function taxOptionsForAccount(
+    account: AccountOption | undefined,
+    isDeposit: boolean,
+    salesTaxCategories: TaxCategoryOption[],
+    purchaseTaxCategories: TaxCategoryOption[],
+): TaxCategoryOption[] {
+    if (account?.type === 'revenue') {
+        return salesTaxCategories;
+    }
+
+    if (account?.type === 'expense') {
+        return purchaseTaxCategories;
+    }
+
+    if (account?.type) {
+        return [{ value: 'out_of_scope', label: '対象外' }];
+    }
+
+    return isDeposit ? salesTaxCategories : purchaseTaxCategories;
+}
+
 function initialAccountSelections(rows: ImportRow[]): Record<number, string> {
     const selections: Record<number, string> = {};
     for (const row of rows) {
-        if (!row.is_deposit && row.suggested_account_id) {
-            selections[row.id] = String(row.suggested_account_id);
+        if (row.account_id) {
+            selections[row.id] = String(row.account_id);
         }
     }
     return selections;
 }
 
-function initialTaxCategories(rows: ImportRow[]): Record<number, string> {
+function initialTaxCategories(rows: ImportRow[], accountGroups: Record<string, AccountOption[]>): Record<number, string> {
     const categories: Record<number, string> = {};
     for (const row of rows) {
         if (row.consumption_tax_category) {
             categories[row.id] = row.consumption_tax_category;
+            continue;
+        }
+
+        const account = findAccount(accountGroups, row.account_id);
+        if (account?.default_consumption_tax_category) {
+            categories[row.id] = account.default_consumption_tax_category;
         }
     }
     return categories;
@@ -105,7 +152,6 @@ function initialQualifiedInvoices(rows: ImportRow[]): Record<number, boolean> {
 export default function BankImportReview({
     bankImport,
     rows,
-    expenseAccounts,
     accountGroups,
     salesTaxCategories,
     purchaseTaxCategories,
@@ -115,7 +161,7 @@ export default function BankImportReview({
     const isTaxExempt = useIsTaxExempt();
     const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set(rows.map((r) => r.id)));
     const [accountSelections, setAccountSelections] = useState<Record<number, string>>(() => initialAccountSelections(rows));
-    const [taxCategories, setTaxCategories] = useState<Record<number, string>>(() => initialTaxCategories(rows));
+    const [taxCategories, setTaxCategories] = useState<Record<number, string>>(() => initialTaxCategories(rows, accountGroups));
     const [qualifiedInvoices, setQualifiedInvoices] = useState<Record<number, boolean>>(() => initialQualifiedInvoices(rows));
 
     const [processing, setProcessing] = useState(false);
@@ -128,9 +174,7 @@ export default function BankImportReview({
 
     const missingAccountRowIds = useMemo(() => {
         return new Set(
-            rows
-                .filter((row) => !row.is_deposit && selectedIds.has(row.id) && !accountSelections[row.id])
-                .map((row) => row.id),
+            rows.filter((row) => selectedIds.has(row.id) && !accountSelections[row.id]).map((row) => row.id),
         );
     }, [rows, selectedIds, accountSelections]);
 
@@ -160,6 +204,14 @@ export default function BankImportReview({
 
     const handleAccountChange = (rowId: number, accountId: string) => {
         setAccountSelections((prev) => ({ ...prev, [rowId]: accountId }));
+        const account = findAccount(accountGroups, accountId);
+        if (account?.type && account.type !== 'revenue' && account.type !== 'expense') {
+            setTaxCategories((prev) => ({ ...prev, [rowId]: 'out_of_scope' }));
+            return;
+        }
+        if (account?.default_consumption_tax_category) {
+            setTaxCategories((prev) => ({ ...prev, [rowId]: account.default_consumption_tax_category as string }));
+        }
     };
 
     const handleSkip = (rowId: number) => {
@@ -175,7 +227,7 @@ export default function BankImportReview({
                 row_id: row.id,
                 consumption_tax_category: taxCategories[row.id] || null,
                 has_qualified_invoice: qualifiedInvoices[row.id] ?? true,
-                ...(row.is_deposit ? {} : { account_id: Number(accountSelections[row.id]) }),
+                account_id: accountSelections[row.id] ? Number(accountSelections[row.id]) : null,
             }));
 
         setProcessing(true);
@@ -298,7 +350,13 @@ export default function BankImportReview({
                             <TableBody>
                                 {filteredRows.map((row) => {
                                     const amount = row.is_deposit ? row.deposit_amount : row.withdrawal_amount;
-                                    const categoryOptions = row.is_deposit ? salesTaxCategories : purchaseTaxCategories;
+                                    const selectedAccount = findAccount(accountGroups, accountSelections[row.id]);
+                                    const categoryOptions = taxOptionsForAccount(
+                                        selectedAccount,
+                                        row.is_deposit,
+                                        salesTaxCategories,
+                                        purchaseTaxCategories,
+                                    );
                                     const hasMissing =
                                         missingAccountRowIds.has(row.id) || missingTaxRowIds.has(row.id);
 
@@ -322,33 +380,34 @@ export default function BankImportReview({
                                                 </span>
                                             </TableCell>
                                             <TableCell>
-                                                {row.is_deposit ? (
-                                                    <Badge variant="secondary">売上として記帳</Badge>
-                                                ) : (
-                                                    <div className="flex flex-col gap-1">
-                                                        <Select
-                                                            value={accountSelections[row.id] ?? ''}
-                                                            onValueChange={(v) => handleAccountChange(row.id, v)}
+                                                <div className="flex flex-col gap-1">
+                                                    <Select
+                                                        value={accountSelections[row.id] ?? ''}
+                                                        onValueChange={(v) => handleAccountChange(row.id, v)}
+                                                    >
+                                                        <SelectTrigger
+                                                            className={`w-48 ${missingAccountRowIds.has(row.id) ? 'border-red-500' : ''}`}
                                                         >
-                                                            <SelectTrigger
-                                                                className={`w-48 ${missingAccountRowIds.has(row.id) ? 'border-red-500' : ''}`}
-                                                            >
-                                                                <SelectValue placeholder="経費科目を選択（必須）" />
-                                                            </SelectTrigger>
-                                                            <SelectContent>
-                                                                {expenseAccounts.map((account) => (
-                                                                    <SelectItem key={account.id} value={String(account.id)}>
-                                                                        {account.name}
-                                                                    </SelectItem>
-                                                                ))}
-                                                            </SelectContent>
-                                                        </Select>
-                                                        {row.suggested_account_id &&
-                                                            accountSelections[row.id] === String(row.suggested_account_id) && (
-                                                                <span className="text-muted-foreground text-xs">自動提案</span>
-                                                            )}
-                                                    </div>
-                                                )}
+                                                            <SelectValue placeholder="勘定科目を選択（必須）" />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            {Object.entries(accountGroups).map(([groupLabel, accounts]) => (
+                                                                <SelectGroup key={groupLabel}>
+                                                                    <SelectLabel>{groupLabel}</SelectLabel>
+                                                                    {accounts.map((account) => (
+                                                                        <SelectItem key={account.id} value={String(account.id)}>
+                                                                            {account.name}
+                                                                        </SelectItem>
+                                                                    ))}
+                                                                </SelectGroup>
+                                                            ))}
+                                                        </SelectContent>
+                                                    </Select>
+                                                    {row.suggested_account_id &&
+                                                        accountSelections[row.id] === String(row.suggested_account_id) && (
+                                                            <span className="text-muted-foreground text-xs">自動提案</span>
+                                                        )}
+                                                </div>
                                             </TableCell>
                                             {!isTaxExempt && (
                                             <TableCell>
@@ -372,7 +431,7 @@ export default function BankImportReview({
                                                             ))}
                                                         </SelectContent>
                                                     </Select>
-                                                    {!row.is_deposit && (
+                                                    {PURCHASE_BASE_CATEGORIES.has(taxCategories[row.id] ?? '') && (
                                                         <label className="flex items-center gap-2 text-xs">
                                                             <Checkbox
                                                                 checked={qualifiedInvoices[row.id] ?? true}
@@ -403,7 +462,6 @@ export default function BankImportReview({
                                                             has_qualified_invoice: qualifiedInvoices[row.id] ?? true,
                                                         }}
                                                         accountGroups={accountGroups}
-                                                        expenseAccounts={expenseAccounts}
                                                         salesTaxCategories={salesTaxCategories}
                                                         purchaseTaxCategories={purchaseTaxCategories}
                                                         hasActiveFiscalYear={hasActiveFiscalYear}

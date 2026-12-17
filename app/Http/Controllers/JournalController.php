@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Controllers\Concerns\ResolvesCompany;
 use App\Enums\ConsumptionTaxCategory;
 use App\Enums\JournalSource;
+use App\Http\Controllers\Concerns\ResolvesCompany;
 use App\Http\Requests\UpdateBankImportJournalRequest;
 use App\Models\Account;
 use App\Models\JournalEntry;
@@ -88,7 +88,7 @@ class JournalController extends Controller
 
         return Inertia::render('journals/index', [
             'entries' => $entries,
-            'accountGroups' => Account::groupedForSelect(),
+            'accountGroups' => Account::groupedForBankImport(),
             'expenseAccounts' => Account::expenseAccounts()->map(fn (Account $account) => [
                 'id' => $account->id,
                 'default_consumption_tax_category' => $account->default_consumption_tax_category?->value,

@@ -32,7 +32,7 @@ interface BankImportRowEditDialogProps {
     journalId?: number;
     isDeposit: boolean;
     initialValues: BankImportRowEditValues;
-    accountGroups: Record<string, { id: number; name: string; default_consumption_tax_category?: string | null }[]>;
+    accountGroups: Record<string, { id: number; name: string; type?: string; default_consumption_tax_category?: string | null }[]>;
     expenseAccounts?: Array<{ id: number; default_consumption_tax_category?: string | null }>;
     salesTaxCategories: TaxCategoryOption[];
     purchaseTaxCategories: TaxCategoryOption[];
@@ -64,7 +64,19 @@ export default function BankImportRowEditDialog({
     const [consumptionTaxCategory, setConsumptionTaxCategory] = useState(initialValues.consumption_tax_category);
     const [hasQualifiedInvoice, setHasQualifiedInvoice] = useState(initialValues.has_qualified_invoice);
 
-    const categoryOptions = isDeposit ? salesTaxCategories : purchaseTaxCategories;
+    const selectedAccount = Object.values(accountGroups)
+        .flat()
+        .find((account) => String(account.id) === accountId);
+
+    const categoryOptions = selectedAccount?.type === 'revenue'
+        ? salesTaxCategories
+        : selectedAccount?.type === 'expense'
+          ? purchaseTaxCategories
+          : selectedAccount?.type
+            ? [{ value: 'out_of_scope', label: '対象外' }]
+            : isDeposit
+              ? salesTaxCategories
+              : purchaseTaxCategories;
 
     useEffect(() => {
         if (open) {
@@ -177,7 +189,22 @@ export default function BankImportRowEditDialog({
                         <Label htmlFor={`edit-account-${rowId ?? journalId}`}>勘定科目</Label>
                         <Select
                             value={accountId}
-                            onValueChange={setAccountId}
+                            onValueChange={(value) => {
+                                setAccountId(value);
+                                const account = Object.values(accountGroups)
+                                    .flat()
+                                    .find((item) => String(item.id) === value);
+                                if (!account) {
+                                    return;
+                                }
+                                if (account.type && account.type !== 'revenue' && account.type !== 'expense') {
+                                    setConsumptionTaxCategory('out_of_scope');
+                                    return;
+                                }
+                                if (account.default_consumption_tax_category) {
+                                    setConsumptionTaxCategory(account.default_consumption_tax_category);
+                                }
+                            }}
                             disabled={!hasActiveFiscalYear || processing}
                         >
                             <SelectTrigger id={`edit-account-${rowId ?? journalId}`}>
@@ -208,7 +235,7 @@ export default function BankImportRowEditDialog({
                         onQualifiedInvoiceChange={setHasQualifiedInvoice}
                         categoryError={errors.consumption_tax_category}
                         qualifiedInvoiceError={errors.has_qualified_invoice}
-                        showQualifiedInvoice={!isDeposit}
+                        showQualifiedInvoice
                     />
 
                     {errors.row && <InputError message={errors.row} />}

@@ -2,9 +2,9 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Requests\Concerns\ValidatesConsumptionTax;
 use App\Models\Account;
 use App\Models\BankImportRow;
-use App\Http\Requests\Concerns\ValidatesConsumptionTax;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -35,8 +35,6 @@ class ConfirmBankImportRequest extends FormRequest
             $company = $this->user()?->ensureCompany();
             $bankImport = $this->route('bankImport');
 
-            $expenseAccountIds = Account::expenseAccounts()->pluck('id')->all();
-
             foreach ($this->input('rows', []) as $index => $rowData) {
                 $rowId = $rowData['row_id'] ?? null;
                 if ($rowId === null) {
@@ -55,11 +53,14 @@ class ConfirmBankImportRequest extends FormRequest
                 }
 
                 if ($row->withdrawal_amount > 0 && empty($rowData['account_id'])) {
-                    $validator->errors()->add("rows.{$index}.account_id", '出金の場合は経費科目を選択してください。');
+                    $validator->errors()->add("rows.{$index}.account_id", '出金の場合は勘定科目を選択してください。');
                 }
 
-                if (! empty($rowData['account_id']) && ! in_array((int) $rowData['account_id'], $expenseAccountIds, true)) {
-                    $validator->errors()->add("rows.{$index}.account_id", '経費科目のみ選択できます。');
+                if (! empty($rowData['account_id'])) {
+                    $account = Account::find((int) $rowData['account_id']);
+                    if ($account === null || ! $account->isSelectableBankCounter()) {
+                        $validator->errors()->add("rows.{$index}.account_id", 'この勘定科目は選択できません。');
+                    }
                 }
             }
         });

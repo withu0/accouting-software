@@ -16,11 +16,11 @@ class AccountSeederTest extends TestCase
     {
         $this->seed(AccountSeeder::class);
 
-        $this->assertEquals(55, Account::count());
+        $this->assertEquals(56, Account::count());
         $this->assertEquals(21, Account::ofType(AccountType::Asset)->count());
         $this->assertEquals(10, Account::ofType(AccountType::Liability)->count());
         $this->assertEquals(4, Account::ofType(AccountType::Equity)->count());
-        $this->assertEquals(1, Account::ofType(AccountType::Revenue)->count());
+        $this->assertEquals(2, Account::ofType(AccountType::Revenue)->count());
         $this->assertEquals(19, Account::ofType(AccountType::Expense)->count());
     }
 
@@ -28,6 +28,12 @@ class AccountSeederTest extends TestCase
     {
         $this->seed(AccountSeeder::class);
 
+        $interest = Account::where('name', '受取利息')->first();
+        $this->assertNotNull($interest);
+        $this->assertSame('4102', $interest->code);
+        $this->assertSame(AccountType::Revenue, $interest->type);
+        $this->assertSame(37, $interest->display_order);
+        $this->assertSame('non_taxable', $interest->default_consumption_tax_category?->value);
         $this->assertNotNull(Account::where('name', '売上高')->first());
         $this->assertNotNull(Account::where('name', '資本金')->first());
         $this->assertNotNull(Account::where('name', '繰越利益剰余金')->first());
@@ -48,6 +54,6 @@ class AccountSeederTest extends TestCase
         $this->seed(AccountSeeder::class);
         $this->seed(AccountSeeder::class);
 
-        $this->assertEquals(55, Account::count());
+        $this->assertEquals(56, Account::count());
     }
 }

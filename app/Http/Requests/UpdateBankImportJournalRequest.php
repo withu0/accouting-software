@@ -2,8 +2,9 @@
 
 namespace App\Http\Requests;
 
-use App\Models\JournalEntry;
 use App\Http\Requests\Concerns\ValidatesConsumptionTax;
+use App\Models\Account;
+use App\Models\JournalEntry;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -53,6 +54,13 @@ class UpdateBankImportJournalRequest extends FormRequest
                 return;
             }
 
+            $accountId = $this->input('account_id');
+            if ($accountId !== null) {
+                $account = Account::find((int) $accountId);
+                if ($account !== null && ! $account->isSelectableBankCounter()) {
+                    $validator->errors()->add('account_id', 'この勘定科目は選択できません。');
+                }
+            }
         });
     }
 

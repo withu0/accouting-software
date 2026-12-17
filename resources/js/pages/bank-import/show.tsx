@@ -95,6 +95,10 @@ export default function BankImportShow({
         router.post(route('bank-import.rows.skip', rowId), {}, { preserveScroll: true });
     };
 
+    const handleUnskip = (rowId: number) => {
+        router.post(route('bank-import.rows.unskip', rowId), {}, { preserveScroll: true });
+    };
+
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head title="取込詳細" />
@@ -184,6 +188,11 @@ export default function BankImportShow({
                                             {row.status === 'pending' && (
                                                 <Button type="button" variant="ghost" size="sm" onClick={() => handleSkip(row.id)}>
                                                     スキップ
+                                                </Button>
+                                            )}
+                                            {row.status === 'skipped' && (
+                                                <Button type="button" variant="ghost" size="sm" onClick={() => handleUnskip(row.id)}>
+                                                    未記帳に戻す
                                                 </Button>
                                             )}
                                             {row.status === 'confirmed' && row.journal_entry_id !== null && (

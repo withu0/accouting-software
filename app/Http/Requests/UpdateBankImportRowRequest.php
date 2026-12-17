@@ -4,6 +4,7 @@ namespace App\Http\Requests;
 
 use App\Enums\BankImportRowStatus;
 use App\Http\Requests\Concerns\ValidatesConsumptionTax;
+use App\Models\Account;
 use App\Models\BankImportRow;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
@@ -56,6 +57,14 @@ class UpdateBankImportRowRequest extends FormRequest
 
             if ($row->status === BankImportRowStatus::Skipped) {
                 $validator->errors()->add('amount', 'スキップ済みの取引は編集できません。');
+            }
+
+            $accountId = $this->input('account_id');
+            if ($accountId !== null) {
+                $account = Account::find((int) $accountId);
+                if ($account !== null && ! $account->isSelectableBankCounter()) {
+                    $validator->errors()->add('account_id', 'この勘定科目は選択できません。');
+                }
             }
         });
     }
