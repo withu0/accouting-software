@@ -19,7 +19,7 @@ import { formatDate } from '@/lib/dates';
 import { type BreadcrumbItem } from '@/types';
 import { Head, router } from '@inertiajs/react';
 import { Pencil } from 'lucide-react';
-import { FormEventHandler, useMemo, useState } from 'react';
+import { FormEventHandler, useEffect, useMemo, useState } from 'react';
 
 interface AccountOption {
     id: number;
@@ -44,6 +44,14 @@ interface ImportRow {
     has_qualified_invoice: boolean;
 }
 
+interface SkippedRow {
+    id: number;
+    transaction_date: string;
+    description: string;
+    amount: number;
+    is_deposit: boolean;
+}
+
 interface ImportSummary {
     total: number;
     new: number;
@@ -58,6 +66,7 @@ interface Props {
         original_filename: string;
     };
     rows: ImportRow[];
+    skippedRows: SkippedRow[];
     accountGroups: Record<string, AccountOption[]>;
     salesTaxCategories: TaxCategoryOption[];
     purchaseTaxCategories: TaxCategoryOption[];
@@ -152,6 +161,7 @@ function initialQualifiedInvoices(rows: ImportRow[]): Record<number, boolean> {
 export default function BankImportReview({
     bankImport,
     rows,
+    skippedRows = [],
     accountGroups,
     salesTaxCategories,
     purchaseTaxCategories,
@@ -163,6 +173,48 @@ export default function BankImportReview({
     const [accountSelections, setAccountSelections] = useState<Record<number, string>>(() => initialAccountSelections(rows));
     const [taxCategories, setTaxCategories] = useState<Record<number, string>>(() => initialTaxCategories(rows, accountGroups));
     const [qualifiedInvoices, setQualifiedInvoices] = useState<Record<number, boolean>>(() => initialQualifiedInvoices(rows));
+
+    useEffect(() => {
+        const rowIds = new Set(rows.map((row) => row.id));
+
+        setSelectedIds((prev) => {
+            const next = new Set([...prev].filter((id) => rowIds.has(id)));
+            for (const row of rows) {
+                if (!prev.has(row.id)) {
+                    next.add(row.id);
+                }
+            }
+            return next;
+        });
+
+        setAccountSelections((prev) => {
+            const next: Record<number, string> = {};
+            for (const row of rows) {
+                next[row.id] = prev[row.id] ?? (row.account_id ? String(row.account_id) : '');
+            }
+            return Object.fromEntries(Object.entries(next).filter(([, value]) => value !== ''));
+        });
+
+        setTaxCategories((prev) => {
+            const initials = initialTaxCategories(rows, accountGroups);
+            const next: Record<number, string> = {};
+            for (const row of rows) {
+                const value = prev[row.id] ?? initials[row.id];
+                if (value) {
+                    next[row.id] = value;
+                }
+            }
+            return next;
+        });
+
+        setQualifiedInvoices((prev) => {
+            const next: Record<number, boolean> = {};
+            for (const row of rows) {
+                next[row.id] = prev[row.id] ?? row.has_qualified_invoice;
+            }
+            return next;
+        });
+    }, [rows, accountGroups]);
 
     const [processing, setProcessing] = useState(false);
     const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -216,6 +268,10 @@ export default function BankImportReview({
 
     const handleSkip = (rowId: number) => {
         router.post(route('bank-import.rows.skip', rowId), {}, { preserveScroll: true });
+    };
+
+    const handleUnskip = (rowId: number) => {
+        router.post(route('bank-import.rows.unskip', rowId), {}, { preserveScroll: true });
     };
 
     const submit: FormEventHandler = (e) => {
@@ -274,6 +330,7 @@ export default function BankImportReview({
                 <SummaryStrip
                     items={[
                         { label: '全件', value: `${rows.length}件` },
+                        { label: 'スキップ', value: `${skippedRows.length}件` },
                         { label: '選択', value: `${selectedIds.size}件`, highlight: true },
                         { label: '選択合計', value: formatAmount(selectedTotal) },
                         {
@@ -296,9 +353,9 @@ export default function BankImportReview({
                     ]}
                 />
 
-                {rows.length === 0 ? (
+                {rows.length === 0 && skippedRows.length === 0 ? (
                     <div className="text-muted-foreground py-12 text-center text-sm">確認待ちの取引はありません</div>
-                ) : (
+                ) : rows.length === 0 ? null : (
                     <form onSubmit={submit} className="flex flex-col gap-4">
                         {errorMessages.length > 0 && (
                             <Alert variant="destructive">
@@ -407,6 +464,11 @@ export default function BankImportReview({
                                                         accountSelections[row.id] === String(row.suggested_account_id) && (
                                                             <span className="text-muted-foreground text-xs">自動提案</span>
                                                         )}
+                                                    {!row.is_deposit && (
+                                                        <span className="text-muted-foreground text-xs">
+                                                            売上の返金は「収益」の売上高を選択
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </TableCell>
                                             {!isTaxExempt && (
@@ -491,6 +553,44 @@ export default function BankImportReview({
                             </Button>
                         </StickyActionBar>
                     </form>
+                )}
+
+                {skippedRows.length > 0 && (
+                    <div className="mt-6 flex flex-col gap-3">
+                        <div>
+                            <h2 className="text-sm font-semibold">スキップした取引</h2>
+                            <p className="text-muted-foreground text-sm">未記帳に戻すと、上の一覧から再度記帳できます。</p>
+                        </div>
+                        <DataTable>
+                            <DataTableHeader>
+                                <TableRow>
+                                    <TableHead>日付</TableHead>
+                                    <TableHead>摘要</TableHead>
+                                    <TableHead className="text-right">金額</TableHead>
+                                    <TableHead className="text-right">操作</TableHead>
+                                </TableRow>
+                            </DataTableHeader>
+                            <TableBody>
+                                {skippedRows.map((row) => (
+                                    <TableRow key={row.id}>
+                                        <TableCell className="whitespace-nowrap">{formatDate(row.transaction_date)}</TableCell>
+                                        <TableCell>{row.description}</TableCell>
+                                        <TableCell className="text-right whitespace-nowrap tabular-nums">
+                                            <span className={row.is_deposit ? 'text-green-700 dark:text-green-400' : ''}>
+                                                {row.is_deposit ? '+' : '-'}
+                                                {formatAmount(row.amount)}
+                                            </span>
+                                        </TableCell>
+                                        <TableCell className="text-right">
+                                            <Button type="button" variant="ghost" size="sm" onClick={() => handleUnskip(row.id)}>
+                                                未記帳に戻す
+                                            </Button>
+                                        </TableCell>
+                                    </TableRow>
+                                ))}
+                            </TableBody>
+                        </DataTable>
+                    </div>
                 )}
             </PageContainer>
         </AppLayout>

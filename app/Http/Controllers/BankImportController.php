@@ -111,12 +111,30 @@ class BankImportController extends Controller
                 ];
             });
 
+        $skippedRows = $bankImport->rows()
+            ->where('status', BankImportRowStatus::Skipped)
+            ->orderBy('transaction_date')
+            ->orderBy('id')
+            ->get()
+            ->map(function (BankImportRow $row) {
+                $isDeposit = $row->deposit_amount > 0;
+
+                return [
+                    'id' => $row->id,
+                    'transaction_date' => $row->transaction_date->format('Y-m-d'),
+                    'description' => $row->description,
+                    'amount' => $isDeposit ? $row->deposit_amount : $row->withdrawal_amount,
+                    'is_deposit' => $isDeposit,
+                ];
+            });
+
         return Inertia::render('bank-import/review', [
             'bankImport' => [
                 'id' => $bankImport->id,
                 'original_filename' => $bankImport->original_filename,
             ],
             'rows' => $pendingRows,
+            'skippedRows' => $skippedRows,
             'accountGroups' => Account::groupedForBankImport(),
             'salesTaxCategories' => ConsumptionTaxCategory::optionsForSales(),
             'purchaseTaxCategories' => ConsumptionTaxCategory::optionsForPurchases(),
@@ -169,8 +187,8 @@ class BankImportController extends Controller
         }
 
         return redirect()
-            ->route('bank-import')
-            ->with('success', 'すべての取引の処理が完了しました。');
+            ->route('bank-import.show', $row->bank_import_id)
+            ->with('success', 'すべての取引の処理が完了しました。スキップした取引は「未記帳に戻す」で戻せます。');
     }
 
     public function unskipRow(Request $request, BankImportRow $row): RedirectResponse

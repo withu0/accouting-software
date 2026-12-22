@@ -69,6 +69,8 @@ class BankImportTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('bank-import/review')
                 ->has('rows', 3)
+                ->has('skippedRows', 0)
+                ->where('accountGroups.収益.0.name', '売上高')
             );
     }
 
@@ -290,6 +292,61 @@ CSV;
         $import->refresh();
         $this->assertSame(BankImportRowStatus::Pending, $skipped->status);
         $this->assertSame(BankImportStatus::Pending, $import->status);
+    }
+
+    public function test_skipped_row_can_be_restored_from_review_page(): void
+    {
+        $file = $this->makeCsvFile();
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $import = $this->company->bankImports()->firstOrFail();
+        $row = BankImportRow::where('description', 'Amazon.co.jp')->firstOrFail();
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.rows.skip', $row->id))
+            ->assertRedirect();
+
+        $this->actingAs($this->user)
+            ->get(route('bank-import.review', $import))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('bank-import/review')
+                ->has('rows', 2)
+                ->has('skippedRows', 1)
+                ->where('skippedRows.0.description', 'Amazon.co.jp')
+            );
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.rows.unskip', $row->id))
+            ->assertRedirect();
+
+        $row->refresh();
+        $this->assertSame(BankImportRowStatus::Pending, $row->status);
+
+        $this->actingAs($this->user)
+            ->get(route('bank-import.review', $import))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('bank-import/review')
+                ->has('rows', 3)
+                ->has('skippedRows', 0)
+            );
+    }
+
+    public function test_skipping_last_pending_row_opens_import_detail(): void
+    {
+        $file = $this->makeCsvFile();
+        $this->actingAs($this->user)->post(route('bank-import.store'), ['file' => $file]);
+
+        $import = $this->company->bankImports()->firstOrFail();
+        $rows = BankImportRow::where('bank_import_id', $import->id)->orderBy('id')->get();
+
+        $this->actingAs($this->user)->post(route('bank-import.rows.skip', $rows[0]->id));
+        $this->actingAs($this->user)->post(route('bank-import.rows.skip', $rows[1]->id));
+
+        $this->actingAs($this->user)
+            ->post(route('bank-import.rows.skip', $rows[2]->id))
+            ->assertRedirect(route('bank-import.show', $import));
     }
 
     public function test_reimport_skips_duplicate_rows(): void
